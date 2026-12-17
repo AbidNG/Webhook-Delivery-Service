@@ -1,0 +1,146 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: webhook
+      POSTGRES_PASSWORD: webhook
+      POSTGRES_DB: webhook_service
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U webhook -d webhook_service"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/usr/local/bin/api"]
+    environment:
+      HTTP_ADDR: ":8080"
+      DATABASE_URL: "postgres://webhook:webhook@postgres:5432/webhook_service?sslmode=disable"
+      REDIS_ADDR: "redis:6379"
+      ADMIN_API_KEY: "wh_admin_dev_key"
+      LOG_LEVEL: "info"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker-1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/usr/local/bin/worker"]
+    environment:
+      WORKER_ID: "worker-1"
+      WORKER_CONCURRENCY: "16"
+      DATABASE_URL: "postgres://webhook:webhook@postgres:5432/webhook_service?sslmode=disable"
+      REDIS_ADDR: "redis:6379"
+      METRICS_ADDR: ":9091"
+      ENDPOINT_LOCK_TTL: "12s"
+      DELIVERY_LEASE_DURATION: "8s"
+      CLAIM_IDLE_DURATION: "5s"
+      SWEEPER_INTERVAL: "2s"
+      RETRY_POLL_INTERVAL: "200ms"
+      BASE_RETRY_DELAY: "1s"
+      MAX_RETRY_DELAY: "30s"
+      LOG_LEVEL: "info"
+    ports:
+      - "9091:9091"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/usr/local/bin/worker"]
+    environment:
+      WORKER_ID: "worker-2"
+      WORKER_CONCURRENCY: "16"
+      DATABASE_URL: "postgres://webhook:webhook@postgres:5432/webhook_service?sslmode=disable"
+      REDIS_ADDR: "redis:6379"
+      METRICS_ADDR: ":9091"
+      ENDPOINT_LOCK_TTL: "12s"
+      DELIVERY_LEASE_DURATION: "8s"
+      CLAIM_IDLE_DURATION: "5s"
+      SWEEPER_INTERVAL: "2s"
+      RETRY_POLL_INTERVAL: "200ms"
+      BASE_RETRY_DELAY: "1s"
+      MAX_RETRY_DELAY: "30s"
+      LOG_LEVEL: "info"
+    ports:
+      - "9092:9091"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mock-receiver:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/usr/local/bin/mock-receiver"]
+    environment:
+      MOCK_RECEIVER_ADDR: ":9095"
+    ports:
+      - "9095:9095"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - api
+      - worker-1
+      - worker-2
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change_me_local_dev}
+      GF_AUTH_ANONYMOUS_ENABLED: ${GRAFANA_ANONYMOUS_ENABLED:-false}
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  pgdata:
+  redisdata:
